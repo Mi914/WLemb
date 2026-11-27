@@ -121,7 +121,11 @@ def get_spa_encoder(args, model_type, spa_enc_type, pointset, spa_embed_dim, coo
     else:
         use_post_mat = False
     if spa_enc_type == "wlmultisol":
-        input_dim = calc_input_dim_Multisol(min_scale = args.min_scale)
+        if model_type == "global":
+            extent = (-1710000, -1690000, 1610000, 1640000)
+        elif model_type == "relative":
+            extent = (-max_radius, max_radius, -max_radius, max_radius)
+        input_dim = calc_input_dim_Multisol(min_scale = args.min_scale, extent = extent)
         if args.use_stg:
             stg = StochasticGate(input_dim=input_dim,
             sigma=args.stg_sigma,
@@ -137,6 +141,7 @@ def get_spa_encoder(args, model_type, spa_enc_type, pointset, spa_embed_dim, coo
             coord_dim = coord_dim,
             stg = stg,
             ffn = ffn,
+            extent = extent,
             min_scale = args.min_scale,
             wlfunc = args.wl_func)
     elif spa_enc_type == "gridcell":

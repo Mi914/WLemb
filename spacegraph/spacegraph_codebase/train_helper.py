@@ -3,12 +3,28 @@ import torch.nn as nn
 from torch.nn import init
 import torch.nn.functional as F
 
+import copy
 import random
 import numpy as np
 from collections import defaultdict
 #from sets import Set
 
 from spacegraph_codebase.model import NeighGraphEncoderDecoder
+
+def get_stg_modules(model):
+    modules = []
+
+    for attr in ["spa_enc", "g_spa_enc"]:
+        encoder = getattr(model, attr, None)
+        stg = getattr(encoder, "stg", None)
+
+        if stg is not None:
+            if not any(stg is m for m in modules):
+                modules.append(stg)
+
+    return modules
+
+
 
 def check_conv(vals, window=2, tol=1e-6):
     '''
@@ -190,6 +206,15 @@ def run_train(model, optimizer, train_ng_list, val_ng_list, test_ng_list, logger
     ema_loss_val = None
     losses_val = []
 
+    # Early Stopping
+    patience = 5
+    min_iter = 500
+    min_delta = 0.0
+    best_val_mrr = float("-inf")
+    best_iter = -1
+    best_state = None
+    no_improve_count = 0
+
     if model is not None:
         random.shuffle(train_ng_list)
         for i in range(max_iter):
@@ -203,15 +228,21 @@ def run_train(model, optimizer, train_ng_list, val_ng_list, test_ng_list, logger
                 do_full_eval=True
             )  # use all 10 neg samples
 
-            # ゲートが存在する場合のみ正則化項を追加
-            if hasattr(model.g_spa_enc, "stg") and model.g_spa_enc.stg is not None:
-                lambda_stg = model.g_spa_enc.stg.lambda_stg
-                stg_loss = model.g_spa_enc.stg.regularization()
-                loss = task_loss + lambda_stg * stg_loss
-            else:
-                loss = task_loss
+            # # ゲートが存在する場合のみ正則化項を追加
+            # if hasattr(model.g_spa_enc, "stg") and model.g_spa_enc.stg is not None:
+            #     lambda_stg = model.g_spa_enc.stg.lambda_stg
+            #     stg_loss = model.g_spa_enc.stg.regularization()
+            #     loss = task_loss + lambda_stg * stg_loss
+            stg_loss = 0.0
+            for stg in get_stg_modules(model):
+                stg_loss += stg.lambda_stg * stg.regularization()
+            loss = task_loss + stg_loss
+            # else:
+            #     loss = task_loss
             
-            stg = getattr(model.g_spa_enc, "stg", None)
+            # stg = getattr(model.g_spa_enc, "stg", None)
+            stg = get_stg_modules(model)[0] if get_stg_modules(model) else None
+
             # 勾配を個別に調べる（backwardより前）
             if stg is not None and i % log_every == 0:
                 grad_task = torch.autograd.grad(
@@ -247,7 +278,15 @@ def run_train(model, optimizer, train_ng_list, val_ng_list, test_ng_list, logger
             loss.backward()
             optimizer.step()
 
-            loss_val = run_batch(val_ng_list, model, i, batch_size, do_full_eval=False) # sample 10 neg samples
+            # loss_val = run_batch(val_ng_list, model, i, batch_size, do_full_eval=False) # sample 10 neg samples
+            model.eval()
+
+            with torch.no_grad():
+                loss_val = run_batch(
+                    val_ng_list, model, i, batch_size,
+                    do_full_eval=False
+                )
+            
             losses_val, ema_loss_val = update_loss(loss_val.item(), losses_val, ema_loss_val)
 
             
@@ -256,7 +295,8 @@ def run_train(model, optimizer, train_ng_list, val_ng_list, test_ng_list, logger
                 logger.info("Iter: {:d}; Validate ema_loss: {:f}".format(i, ema_loss_val))
 
 
-            if i >= val_every and i % val_every == 0:
+            # if i >= val_every and i % val_every == 0:
+            if (i + 1) % val_every == 0 or i == max_iter - 1:
                 mrr, hit1, hit5, hit10 = run_eval(model, random.sample(train_ng_list, len(val_ng_list)), i, logger, do_full_eval = True)
                 logger.info("Iter: {:d}; 10 Neg, Train MRR: {:f}, HIT@1: {:f}, HIT@5: {:f}, HIT@10: {:f}".format(i, mrr, hit1, hit5, hit10))
 
@@ -268,14 +308,66 @@ def run_train(model, optimizer, train_ng_list, val_ng_list, test_ng_list, logger
                 logger.info("Iter: {:d}; 100 Neg, Validate MRR: {:f}, HIT@1: {:f}, HIT@5: {:f}, HIT@10: {:f}".format(i, mrr, hit1, hit5, hit10))
                 
                 vals.append(mrr)
-                if not model_file is None:
-                    torch.save(model.state_dict(), model_file)
+                # if not model_file is None:
+                #     torch.save(model.state_dict(), model_file)
+                # 100 Neg Validation MRRによるモデル選択
+                if mrr > best_val_mrr + min_delta:
+
+                    best_val_mrr = mrr
+                    best_iter = i
+                    no_improve_count = 0
+
+                    # 最良モデルの重みを保持
+                    best_state = copy.deepcopy(model.state_dict())
+
+                    # 最良モデルのみ保存
+                    if model_file is not None:
+                        torch.save(best_state, model_file)
+
+                    logger.info(
+                        "Best validation MRR updated: %.6f (Iter: %d)",
+                        best_val_mrr, best_iter
+                    )
+
+                else:
+                    no_improve_count += 1
+
+                    logger.info(
+                        "No improvement: %d/%d; Best MRR: %.6f (Iter: %d)",
+                        no_improve_count, patience,
+                        best_val_mrr, best_iter
+                    )
+
+                # Early Stopping
+                if (
+                    patience > 0
+                    and i + 1 >= min_iter
+                    and no_improve_count >= patience
+                ):
+                    logger.info(
+                        "Early stopping at iteration %d; "
+                        "Best validation MRR: %.6f (Iter: %d)",
+                        i, best_val_mrr, best_iter
+                    )
+                    break
 
             # if check_conv(vals, tol=tol):
             #     logger.info("Fully converged at iteration {:d}".format(i))
             #     break
     else:
         i = 0
+            # 最良モデルを復元してから最終評価
+    if model is not None and best_state is not None:
+        logger.info(
+            "Restoring best model: Iter %d, "
+            "Validation MRR: %.6f",
+            best_iter, best_val_mrr
+        )
+
+        model.load_state_dict(best_state)
+        i = best_iter
+        model.eval()
+            
     
     mrr, hit1, hit5, hit10 = run_eval(model, random.sample(train_ng_list, len(val_ng_list)), i, logger, do_full_eval = True)
     logger.info("Iter: {:d}; 10 Neg, Train MRR: {:f}, HIT@1: {:f}, HIT@5: {:f}, HIT@10: {:f}".format(i, mrr, hit1, hit5, hit10))
