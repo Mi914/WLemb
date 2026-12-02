@@ -124,6 +124,7 @@ def get_spa_encoder(args, model_type, spa_enc_type, pointset, spa_embed_dim, coo
         if model_type == "global":
             extent = (-1710000, -1690000, 1610000, 1640000)
         elif model_type == "relative":
+            max_radius = int(max_radius)
             extent = (-max_radius, max_radius, -max_radius, max_radius)
         input_dim = calc_input_dim_Multisol(min_scale = args.min_scale, extent = extent)
         if args.use_stg:

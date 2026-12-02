@@ -1,6 +1,6 @@
 
 #!/bin/bash
-expname="experiments_1127"
+expname="experiments_1202"
 
 mkdir -p ${expname}/run_logs
 

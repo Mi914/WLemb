@@ -202,6 +202,11 @@ def make_args_combine(args):
                 min_scale=args.min_scale,
                 wl_func=args.wl_func
             )
+    if args.spa_enc == "wlmultisol":
+            args_spa_enc += "-{min_scale:d}-{wl_func:s}".format(
+                min_scale=args.min_scale,
+                wl_func=args.wl_func
+            )
     if args.model_type == "relative":
         args_spa_enc_combined = args_spa_enc
     elif args.model_type == "global":
@@ -431,43 +436,161 @@ class Trainer():
         if args.cuda:
             self.enc_dec.cuda()
 
+        # ========================================
+        # STGとそれ以外のパラメータを分離
+        # ========================================
+
+        gate_params = []
+        other_params = []
+
+        stg_lr = args.lr * 10
+
+        for name, param in self.enc_dec.named_parameters():
+
+            if not param.requires_grad:
+                continue
+
+            if name.split(".")[-1] == "mu":
+                gate_params.append(param)
+
+                self.logger.info(
+                    f"STG parameter: {name}, "
+                    f"shape={tuple(param.shape)}"
+                )
+
+            else:
+                other_params.append(param)
+
+        param_groups = [
+            {
+                "params": other_params,
+                "lr": args.lr,
+            }
+        ]
+
+        if gate_params:
+            param_groups.append({
+                "params": gate_params,
+                "lr": stg_lr,
+            })
+
+        # ========================================
+        # Optimizer
+        # ========================================
+
         if args.opt == "sgd":
-            self.optimizer = optim.SGD(filter(lambda p : p.requires_grad, self.enc_dec.parameters()), lr=args.lr, momentum=0)
+
+            self.optimizer = optim.SGD(
+                param_groups,
+                lr=args.lr,
+                momentum=0
+            )
+
         elif args.opt == "adam":
-            self.optimizer = optim.Adam(filter(lambda p : p.requires_grad, self.enc_dec.parameters()), lr=args.lr)
+
+            self.optimizer = optim.Adam(
+                param_groups,
+                lr=args.lr
+            )
+
+        # ========================================
+        # Optimizerの設定をログに出力
+        # ========================================
+
+        for i, group in enumerate(self.optimizer.param_groups):
+
+            self.logger.info(
+                f"Optimizer group {i}: "
+                f"lr={group['lr']}, "
+                f"num_params="
+                f"{sum(p.numel() for p in group['params'])}"
+            )
 
         print("create model from {}".format(self.args_combine + ".pth"))
         self.logger.info("Save file at {}".format(self.args_combine + ".pth"))
 
     def log_stg(self):
-        if self.g_spa_enc is None:
-            return
 
-        stg = self.g_spa_enc.stg  # 実際の属性名に合わせる
+        encoders = [
+            ("relative", self.spa_enc),
+            ("global", self.g_spa_enc),
+        ]
 
-        with torch.no_grad():
-            mu = stg.mu.detach()
-            sigma = stg.sigma
+        for enc_name, encoder in encoders:
 
-            # ゲートが正になる確率
-            prob = torch.special.ndtr(mu / sigma)
+            if encoder is None:
+                continue
 
-            self.logger.info(
-                "STG: total=%d, selected(p>0.5)=%d, "
-                "expected_active=%.2f, mean_prob=%.4f",
-                prob.numel(),
-                (prob > 0.5).sum().item(),
-                prob.sum().item(),
-                prob.mean().item()
-            )
+            stg = getattr(encoder, "stg", None)
 
-            self.logger.info(
-                "mu_min = %.4f, mu_max = %.4f, mu_mean = %.4f, (mu<=0).sum() = %d",
-                mu.min().item(),
-                mu.max().item(),
-                mu.mean().item(),
-                (mu <= 0).sum().item(),
-            )
+            if stg is None:
+                continue
+
+            with torch.no_grad():
+
+                mu = stg.mu.detach()
+                sigma = stg.sigma
+
+                # 評価時のゲート値
+                gates = torch.clamp(mu, 0, 1)
+
+                # 学習時にゲートが正になる確率
+                prob = torch.special.ndtr(mu / sigma)
+
+                total = gates.numel()
+                selected = (gates > 0).sum().item()
+
+                self.logger.info(
+                    f"STG [{enc_name}]: "
+                    f"selected={selected}/{total}, "
+                    f"ratio={selected / total:.6f}, "
+                    f"expected_active={prob.sum().item():.2f}, "
+                    f"mean_prob={prob.mean().item():.6f}, "
+                    f"mean_gate={gates.mean().item():.6f}"
+                )
+
+                self.logger.info(
+                    f"STG [{enc_name}]: "
+                    f"gate_gt01={(gates > 0.1).sum().item()}, "
+                    f"gate_gt05={(gates > 0.5).sum().item()}, "
+                    f"gate_eq1={(gates == 1).sum().item()}"
+                )
+
+                self.logger.info(
+                    f"STG [{enc_name}]: "
+                    f"mu_min={mu.min().item():.6f}, "
+                    f"mu_max={mu.max().item():.6f}, "
+                    f"mu_mean={mu.mean().item():.6f}"
+                )
+    # def log_stg(self):
+    #     if self.g_spa_enc is None:
+    #         return
+
+    #     stg = self.g_spa_enc.stg  # 実際の属性名に合わせる
+
+    #     with torch.no_grad():
+    #         mu = stg.mu.detach()
+    #         sigma = stg.sigma
+
+    #         # ゲートが正になる確率
+    #         prob = torch.special.ndtr(mu / sigma)
+
+    #         self.logger.info(
+    #             "STG: total=%d, selected(p>0.5)=%d, "
+    #             "expected_active=%.2f, mean_prob=%.4f",
+    #             prob.numel(),
+    #             (prob > 0.5).sum().item(),
+    #             prob.sum().item(),
+    #             prob.mean().item()
+    #         )
+
+    #         self.logger.info(
+    #             "mu_min = %.4f, mu_max = %.4f, mu_mean = %.4f, (mu<=0).sum() = %d",
+    #             mu.min().item(),
+    #             mu.max().item(),
+    #             mu.mean().item(),
+    #             (mu <= 0).sum().item(),
+    #         )
     
     def load_model(self):
         self.logger.info("Load model from {}".format(self.model_file))
@@ -514,3 +637,4 @@ class Trainer():
 
         if self.enc_dec is not None:
             torch.save(self.enc_dec.state_dict(), self.model_file)
+
