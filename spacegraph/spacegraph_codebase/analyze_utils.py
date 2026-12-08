@@ -47,53 +47,70 @@ def extract_test_metrics(log_file):
 
     return result
 
-def extract_stg_metrics(log_file):
-    text = Path(log_file).read_text(
-        encoding="utf-8", errors="replace"
+import re
+from pathlib import Path
+
+
+def extract_stg_metrics(log_file, scope="global"):
+    text = Path(log_file).read_text(encoding="utf-8", errors="replace")
+
+    number = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+    prefix = rf"STG\s+\[{re.escape(scope)}\]:\s*"
+
+    pattern_summary = re.compile(
+        prefix
+        + rf"selected=(\d+)/(\d+),\s*ratio=({number}),\s*"
+        + rf"expected_active=({number}),\s*mean_prob=({number}),\s*"
+        + rf"mean_gate=({number})"
+    )
+    pattern_gate = re.compile(
+        prefix + r"gate_gt01=(\d+),\s*gate_gt05=(\d+),\s*gate_eq1=(\d+)"
+    )
+    pattern_mu = re.compile(
+        prefix
+        + rf"mu_min=({number}),\s*mu_max=({number}),\s*mu_mean=({number})"
+        + r"(?:,\s*\(mu<=0\)\.sum\(\)\s*=\s*(\d+))?"
     )
 
     result = {}
 
-    # STGの選択基底数・確率
-    pattern_stg = (
-        r"STG:\s*total=(\d+),\s*"
-        r"selected\(p>0\.5\)=(\d+),\s*"
-        r"expected_active=([-\d.]+),\s*"
-        r"mean_prob=([-\d.]+)"
-    )
+    for line in text.splitlines():
+        match = pattern_summary.search(line)
+        if match:
+            selected, total, ratio, expected, mean_prob, mean_gate = match.groups()
+            result = {
+                "stg_total": int(total),
+                "stg_selected": int(selected),
+                "stg_expected_active": float(expected),
+                "stg_mean_prob": float(mean_prob),
+                "stg_selected_ratio": float(ratio),
+                "stg_mean_gate": float(mean_gate),
+            }
+            continue
 
-    matches = re.findall(pattern_stg, text)
+        if not result:
+            continue
 
-    if matches:
-        total, selected, expected, mean_prob = matches[-1]
+        match = pattern_gate.search(line)
+        if match:
+            gt01, gt05, eq1 = match.groups()
+            result.update({
+                "stg_gate_gt01": int(gt01),
+                "stg_gate_gt05": int(gt05),
+                "stg_gate_eq1": int(eq1),
+            })
+            continue
 
-        result.update({
-            "stg_total": int(total),
-            "stg_selected": int(selected),
-            "stg_expected_active": float(expected),
-            "stg_mean_prob": float(mean_prob),
-            "stg_selected_ratio": int(selected) / int(total),
-        })
-
-    # mu の統計情報
-    pattern_mu = (
-        r"mu_min\s*=\s*([-\d.]+),\s*"
-        r"mu_max\s*=\s*([-\d.]+),\s*"
-        r"mu_mean\s*=\s*([-\d.]+),\s*"
-        r"\(mu<=0\)\.sum\(\)\s*=\s*(\d+)"
-    )
-
-    matches = re.findall(pattern_mu, text)
-
-    if matches:
-        mu_min, mu_max, mu_mean, mu_nonpositive = matches[-1]
-
-        result.update({
-            "mu_min": float(mu_min),
-            "mu_max": float(mu_max),
-            "mu_mean": float(mu_mean),
-            "mu_nonpositive": int(mu_nonpositive),
-        })
+        match = pattern_mu.search(line)
+        if match:
+            mu_min, mu_max, mu_mean, mu_nonpositive = match.groups()
+            result.update({
+                "mu_min": float(mu_min),
+                "mu_max": float(mu_max),
+                "mu_mean": float(mu_mean),
+            })
+            if mu_nonpositive is not None:
+                result["mu_nonpositive"] = int(mu_nonpositive)
 
     return result
 

@@ -95,6 +95,8 @@ def make_args_parser():
         help='The sigma parameter for the stochastic gate')
     parser.add_argument("--stg_lambda", type=float, default=0,
         help='The lambda parameter for the stochastic gate')
+    parser.add_argument("--stg_lr", type=float, default=None,
+        help='The learning rate for the stochastic gate, if None, use default value')
 
     # ffn
     parser.add_argument("--num_hidden_layer", type=int, default=3,
@@ -216,10 +218,16 @@ def make_args_combine(args):
 
     if args.use_stg == False:
         args_stg = "NoGate"
-    else:
+    elif args.stg_lr is None:
         args_stg = "-{stg_sigma:.2f}-{stg_lambda:.6f}".format(
             stg_sigma=args.stg_sigma,
             stg_lambda=args.stg_lambda
+        )
+    else:
+        args_stg = "-{stg_sigma:.2f}-{stg_lambda:.6f}-{stg_lr:.6f}".format(
+            stg_sigma=args.stg_sigma,
+            stg_lambda=args.stg_lambda,
+            stg_lr=args.stg_lr
         )
 
     args_ffn = "-{num_hidden_layer:d}-{hidden_dim:d}-{use_layn:s}-{skip_connection:s}".format(
@@ -443,7 +451,13 @@ class Trainer():
         gate_params = []
         other_params = []
 
-        stg_lr = args.lr * 10
+        if args.stg_lr is None:
+            if args.model_type == "relative":
+                stg_lr = args.lr * 10
+            elif args.model_type == "global":
+                stg_lr = args.lr
+        else:
+            stg_lr = args.stg_lr
 
         for name, param in self.enc_dec.named_parameters():
 

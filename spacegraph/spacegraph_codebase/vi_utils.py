@@ -51,26 +51,60 @@ def make_enc_map(model_type, cluster_labels, num_cluster, extent, margin,
         fig.savefig(img_path, dpi=300)
 
 # def spa_enc_embed_clustering(enc_dec, dataset, model_type, spa_enc, num_cluster, interval, coords, tsne_comp = 4):
-def spa_enc_embed_clustering(model_type,enc_dec, num_cluster, coords):
+def spa_enc_embed_clustering(enc_dec, num_cluster, coords, batch_size=32):
 
-    
-    # shape: (num_y*num_x, embed_dim)
-    res = enc_dec.spa_enc.forward(coords)
+    module = enc_dec.spa_enc
+    module.eval()
 
-    res_data = res.detach().cpu().numpy()
-    res_np = np.asarray(res_data)
+    num_y, num_x, _ = coords.shape
 
-    num_y,num_x,embed_dim = res_np.shape
-    embeds = np.reshape(res_np, (num_y*num_x, -1))
-    
-#     embeds = TSNE(n_components=tsne_comp).fit_transform(embeds)
-    
-    
-    embed_clusters = AgglomerativeClustering(n_clusters=num_cluster, metric="cosine", linkage="complete").fit(embeds)
-    cluster_labels = np.reshape(embed_clusters.labels_, (num_y, num_x))
+    # (num_y, num_x, 2) → (N, 2)
+    coords_flat = np.asarray(coords).reshape(-1, 2)
+
+    embeds_list = []
+
+    # バッチごとに空間埋め込みを計算
+    with torch.inference_mode():
+        for start in range(0, len(coords_flat), batch_size):
+
+            batch_coords = coords_flat[start:start + batch_size]
+
+            # (batch_size, 2) → (batch_size, 1, 2)
+            batch_coords = batch_coords[:, None, :]
+
+            spa_embeds = module.forward(batch_coords)
+
+            # Tensor → NumPy（GPU対応）
+            embeds_batch = (
+                spa_embeds
+                .detach()
+                .cpu()
+                .numpy()
+                .reshape(len(batch_coords), -1)
+                .astype(np.float32)
+            )
+
+            embeds_list.append(embeds_batch)
+
+            del spa_embeds
+
+    embeds = np.concatenate(embeds_list, axis=0)
+
+    # cosine距離に近いクラスタリングにするため正規化
+    embeds_normalized = normalize(embeds, norm="l2")
+
+    model = MiniBatchKMeans(
+        n_clusters=num_cluster,
+        batch_size=2048,
+        random_state=42,
+        n_init=10
+    )
+
+    labels = model.fit_predict(embeds_normalized)
+
+    cluster_labels = labels.reshape(num_y, num_x)
 
     return embeds, cluster_labels
-
 # def spa_enc_head_embed_clustering(enc_dec, dataset, model_type, spa_enc, num_cluster, interval, coords, tsne_comp = 4):
 def spa_enc_head_embed_clustering(enc_dec, num_cluster, coords):
 
@@ -258,6 +292,7 @@ def g_spa_enc_embed_clustering(enc_dec, num_cluster, coords, batch_size=32):
     cluster_labels = labels.reshape(num_y, num_x)
 
     return embeds, cluster_labels
+
 def g_spa_enc_head_embed_clustering(enc_dec, num_cluster, coords):
 
     module = enc_dec.g_spa_enc

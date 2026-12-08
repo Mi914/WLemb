@@ -207,8 +207,8 @@ def run_train(model, optimizer, train_ng_list, val_ng_list, test_ng_list, logger
     losses_val = []
 
     # Early Stopping
-    patience = 5
-    min_iter = 500
+    patience = 10
+    min_iter = 2500
     min_delta = 0.0
     best_val_mrr = float("-inf")
     best_iter = -1
